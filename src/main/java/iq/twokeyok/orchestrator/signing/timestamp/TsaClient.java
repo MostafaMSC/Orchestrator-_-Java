@@ -132,7 +132,27 @@ public class TsaClient {
         }
     }
 
+    /**
+     * Posts the request, trying again after a network fault, up to
+     * {@link RetryPolicy#ATTEMPTS} times in all. A refusal by the TSA is an answer
+     * rather than a fault, so it is reported at once and not retried.
+     */
     private byte[] post(TimeStampRequest request) {
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return postOnce(request);
+            } catch (OrchestratorException e) {
+                if (e.errorCode() != ErrorCode.TSA_UNAVAILABLE || attempt >= RetryPolicy.ATTEMPTS
+                        || !RetryPolicy.pauseBeforeRetry()) {
+                    throw e;
+                }
+                log.warn("TSA {} did not answer (attempt {} of {}): {}", url, attempt, RetryPolicy.ATTEMPTS,
+                        e.getMessage());
+            }
+        }
+    }
+
+    private byte[] postOnce(TimeStampRequest request) {
         try {
             HttpRequest httpRequest = HttpRequest.newBuilder(url)
                     .timeout(timeout)

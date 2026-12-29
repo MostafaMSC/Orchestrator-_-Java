@@ -42,6 +42,9 @@ import org.bouncycastle.tsp.TimeStampToken;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import iq.twokeyok.orchestrator.error.ErrorCode;
+import iq.twokeyok.orchestrator.error.OrchestratorException;
+
 /**
  * Fills the PDF's Document Security Store ({@code /DSS}) with what a reader
  * needs to validate every signature and timestamp in the document offline:
@@ -141,9 +144,23 @@ public class LongTermValidationData {
                             requestId, certificate.getSubject());
                     continue;
                 }
-                Optional<OcspClient.Answer> answer = ocsp.check(certificate, issuer.get(), fallbackUrls);
+                Optional<OcspClient.Answer> answer;
+                OcspClient.Unreachable unreachable = null;
+                try {
+                    answer = ocsp.check(certificate, issuer.get(), fallbackUrls);
+                } catch (OcspClient.Unreachable e) {
+                    answer = Optional.empty();
+                    unreachable = e;
+                }
                 if (answer.isEmpty()) {
                     answer = embedded(material.embeddedResponses, certificate, issuer.get());
+                }
+                if (answer.isEmpty() && unreachable != null) {
+                    // Every responder failed after its retries, and the signature carries
+                    // no response of its own: the signing must not be returned without the
+                    // revocation data that a reader would need for this certificate.
+                    throw new OrchestratorException(ErrorCode.REVOCATION_UNAVAILABLE,
+                            certificate.getSubject(), unreachable.getMessage());
                 }
                 if (answer.isPresent()) {
                     newResponses.add(answer.get().encoded());

@@ -68,7 +68,10 @@ public enum ErrorCode {
                     + "was given to create it. Send signature_appearance.signature_field or use a template with one",
             HttpStatus.BAD_REQUEST),
     TSA_UNAVAILABLE(1129, "The timestamp authority is not reachable: {0}", HttpStatus.BAD_GATEWAY),
-    TSA_REJECTED(1130, "The timestamp authority did not grant a timestamp: {0}", HttpStatus.BAD_GATEWAY);
+    TSA_REJECTED(1130, "The timestamp authority did not grant a timestamp: {0}", HttpStatus.BAD_GATEWAY),
+    REVOCATION_UNAVAILABLE(1140,
+            "Revocation data for {0} could not be obtained after repeated attempts: {1}",
+            HttpStatus.BAD_GATEWAY);
 
     private final int code;
     private final String message;

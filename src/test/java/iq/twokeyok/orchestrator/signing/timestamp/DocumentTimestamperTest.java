@@ -366,13 +366,13 @@ class DocumentTimestamperTest {
     }
 
     @Test
-    void stillReturnsTheTimestampedDocumentWhenOcspIsDown() throws Exception {
+    void refusesToSignWhenOcspIsDownAfterRetries() throws Exception {
         ocspMode.set(Ocsp.DOWN);
-        byte[] stamped = timestamperWithValidationData().timestamp(signedPdf(null), "test");
 
-        assertThat(responsesIn(stamped)).isZero();
-        Path file = Files.write(dir.resolve("stamped-no-ocsp.pdf"), stamped);
-        assertThat(PdfSignatureInspector.inspect(file.toString())).isZero();
+        assertThatThrownBy(() -> timestamperWithValidationData().timestamp(signedPdf(null), "test"))
+                .isInstanceOf(OrchestratorException.class)
+                .extracting(e -> ((OrchestratorException) e).errorCode())
+                .isEqualTo(ErrorCode.REVOCATION_UNAVAILABLE);
     }
 
     @Test

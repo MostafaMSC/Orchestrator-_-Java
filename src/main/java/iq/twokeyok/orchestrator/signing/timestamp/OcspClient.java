@@ -108,12 +108,24 @@ public class OcspClient {
         if (named.isPresent()) {
             return check(certificate, issuer, named.get());
         }
+        boolean answered = false;
+        Unreachable unreachable = null;
         for (String url : fallbackUrls) {
-            Optional<Answer> answer = check(certificate, issuer, url);
-            if (answer.isPresent()) {
-                log.debug("{} names no OCSP responder; {} answered for it", certificate.getSubject(), url);
-                return answer;
+            try {
+                Optional<Answer> answer = check(certificate, issuer, url);
+                if (answer.isPresent()) {
+                    log.debug("{} names no OCSP responder; {} answered for it", certificate.getSubject(), url);
+                    return answer;
+                }
+                answered = true;
+            } catch (Unreachable e) {
+                unreachable = e;
             }
+        }
+        // Only a failure to reach any responder is an error. A responder that
+        // answered without a usable response has not failed.
+        if (unreachable != null && !answered) {
+            throw unreachable;
         }
         log.debug("No OCSP responder answered for {}", certificate.getSubject());
         return Optional.empty();
@@ -123,39 +135,62 @@ public class OcspClient {
         return check(certificate, issuer, List.of());
     }
 
+    /**
+     * No responder at this address answered within {@link RetryPolicy#ATTEMPTS}
+     * attempts. Raised rather than returned as "no answer", so the caller can tell
+     * an unreachable responder from one that answered without a usable response.
+     */
+    public static final class Unreachable extends RuntimeException {
+
+        public Unreachable(String url, String reason) {
+            super(url + " - " + String.valueOf(reason));
+        }
+    }
+
+    /**
+     * @return the response, when this responder vouches for {@code certificate};
+     *         empty when it answered but the answer is unusable or not good
+     * @throws Unreachable when no attempt got an answer, network or HTTP status
+     */
     private Optional<Answer> check(X509CertificateHolder certificate, X509CertificateHolder issuer, String url) {
+        byte[] request;
         try {
             CertificateID id = new CertificateID(
                     new JcaDigestCalculatorProviderBuilder().build().get(CertificateID.HASH_SHA1),
                     issuer, certificate.getSerialNumber());
-            byte[] request = new OCSPReqBuilder().addRequest(id).build().getEncoded();
-
-            HttpResponse<byte[]> reply = http.send(HttpRequest.newBuilder(URI.create(url))
-                            .timeout(timeout)
-                            .header("Content-Type", "application/ocsp-request")
-                            .header("Accept", "application/ocsp-response")
-                            .POST(HttpRequest.BodyPublishers.ofByteArray(request))
-                            .build(),
-                    HttpResponse.BodyHandlers.ofByteArray());
-            if (reply.statusCode() != 200) {
-                log.warn("OCSP responder {} answered HTTP {} for {}", url, reply.statusCode(),
-                        certificate.getSubject());
-                return Optional.empty();
-            }
-
-            return accept(reply.body(), certificate, issuer, url);
-        } catch (IOException e) {
-            log.warn("OCSP responder {} is not reachable for {}: {}", url, certificate.getSubject(),
-                    e.getMessage());
-            return Optional.empty();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return Optional.empty();
+            request = new OCSPReqBuilder().addRequest(id).build().getEncoded();
         } catch (Exception e) {
-            log.warn("OCSP response from {} for {} cannot be used: {}", url, certificate.getSubject(),
-                    e.getMessage());
+            log.warn("OCSP request for {} cannot be built: {}", certificate.getSubject(), e.getMessage());
             return Optional.empty();
         }
+
+        String problem = null;
+        for (int attempt = 1; attempt <= RetryPolicy.ATTEMPTS; attempt++) {
+            try {
+                HttpResponse<byte[]> reply = http.send(HttpRequest.newBuilder(URI.create(url))
+                                .timeout(timeout)
+                                .header("Content-Type", "application/ocsp-request")
+                                .header("Accept", "application/ocsp-response")
+                                .POST(HttpRequest.BodyPublishers.ofByteArray(request))
+                                .build(),
+                        HttpResponse.BodyHandlers.ofByteArray());
+                if (reply.statusCode() == 200) {
+                    return accept(reply.body(), certificate, issuer, url);
+                }
+                problem = "HTTP " + reply.statusCode();
+            } catch (IOException e) {
+                problem = e.getMessage();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new Unreachable(url, "interrupted");
+            }
+            log.warn("OCSP responder {} did not answer for {} (attempt {} of {}): {}", url,
+                    certificate.getSubject(), attempt, RetryPolicy.ATTEMPTS, problem);
+            if (attempt < RetryPolicy.ATTEMPTS && !RetryPolicy.pauseBeforeRetry()) {
+                break;
+            }
+        }
+        throw new Unreachable(url, problem);
     }
 
     /**
